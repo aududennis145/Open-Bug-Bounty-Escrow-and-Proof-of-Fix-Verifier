@@ -183,3 +183,104 @@
 (define-read-only (get-contract-balance)
     (stx-get-balance (as-contract tx-sender))
 )
+
+
+(define-map hunter-reputation
+    { hunter: principal }
+    {
+        total-submissions: uint,
+        successful-claims: uint,
+        total-earned: uint,
+        reputation-score: uint,
+        last-activity: uint
+    }
+)
+
+(define-map verifier-reputation
+    { verifier: principal }
+    {
+        total-verifications: uint,
+        accurate-verifications: uint,
+        reputation-score: uint,
+        last-activity: uint
+    }
+)
+
+(define-map achievements
+    { user: principal }
+    { badges: (list 10 (string-ascii 20)) }
+)
+
+(define-private (update-hunter-reputation (hunter principal) (amount uint) (is-claim bool))
+    (let
+        (
+            (current-rep (default-to 
+                { total-submissions: u0, successful-claims: u0, total-earned: u0, reputation-score: u0, last-activity: u0 }
+                (map-get? hunter-reputation { hunter: hunter })))
+            (new-submissions (if is-claim (get total-submissions current-rep) (+ (get total-submissions current-rep) u1)))
+            (new-claims (if is-claim (+ (get successful-claims current-rep) u1) (get successful-claims current-rep)))
+            (new-earned (if is-claim (+ (get total-earned current-rep) amount) (get total-earned current-rep)))
+            (new-score (if (> new-submissions u0) (/ (* new-claims u100) new-submissions) u0))
+        )
+        (map-set hunter-reputation
+            { hunter: hunter }
+            {
+                total-submissions: new-submissions,
+                successful-claims: new-claims,
+                total-earned: new-earned,
+                reputation-score: new-score,
+                last-activity: stacks-block-height
+            }
+        )
+        (check-and-award-badges hunter new-claims new-earned)
+    )
+)
+
+(define-private (check-and-award-badges (user principal) (claims uint) (earned uint))
+    (let
+        (
+            (current-badges (default-to { badges: (list) } (map-get? achievements { user: user })))
+            (new-badges (get badges current-badges))
+        )
+        (map-set achievements { user: user } { badges: new-badges })
+        true
+    )
+)
+
+(define-public (record-submission-reputation (bounty-id uint))
+    (begin
+        (update-hunter-reputation tx-sender u0 false)
+        (ok true)
+    )
+)
+
+(define-public (record-claim-reputation (bounty-id uint) (amount uint))
+    (begin
+        (update-hunter-reputation tx-sender amount true)
+        (ok true)
+    )
+)
+
+(define-read-only (get-hunter-reputation (hunter principal))
+    (map-get? hunter-reputation { hunter: hunter })
+)
+
+(define-read-only (get-verifier-reputation (verifier principal))
+    (map-get? verifier-reputation { verifier: verifier })
+)
+
+(define-read-only (get-user-achievements (user principal))
+    (map-get? achievements { user: user })
+)
+
+(define-read-only (calculate-reputation-rank (user principal))
+    (let
+        (
+            (rep-data (map-get? hunter-reputation { hunter: user }))
+        )
+        (match rep-data
+            data (get reputation-score data)
+            u0
+        )
+    )
+)
