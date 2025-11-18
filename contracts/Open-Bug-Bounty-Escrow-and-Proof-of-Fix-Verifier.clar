@@ -9,6 +9,11 @@
 (define-constant ERR_SUBMISSION_NOT_FOUND (err u108))
 (define-constant ERR_BOUNTY_NOT_VERIFIED (err u109))
 
+(define-constant ERR_INVALID_TIER_CONFIG (err u110))
+(define-constant ERR_TIER_ALREADY_ASSIGNED (err u111))
+(define-constant ERR_NO_TIER_ASSIGNMENT (err u112))
+(define-constant ERR_TIER_BOUNTY_ACTIVE (err u113))
+
 (define-constant CONTRACT_OWNER tx-sender)
 
 (define-map bounties
@@ -282,5 +287,85 @@
             data (get reputation-score data)
             u0
         )
+    )
+)
+
+(define-map tier-bounties
+    { bounty-id: uint }
+    {
+        tier-percentages: (list 5 uint),
+        max-winners: uint,
+        is-tier-enabled: bool,
+        tier-claims-finalized: bool
+    }
+)
+
+(define-map tier-assignments
+    { bounty-id: uint, tier: uint }
+    {
+        winner: principal,
+        assigned-by: principal,
+        verification-count: uint
+    }
+)
+
+(define-public (enable-tier-bounty (bounty-id uint) (tier-percentages (list 5 uint)))
+    (let
+        (
+            (bounty-data (unwrap! (map-get? bounties { bounty-id: bounty-id }) ERR_BOUNTY_NOT_FOUND))
+            (total-percentage (fold + tier-percentages u0))
+        )
+        (asserts! (is-eq tx-sender (get creator bounty-data)) ERR_UNAUTHORIZED)
+        (asserts! (is-eq total-percentage u100) ERR_INVALID_TIER_CONFIG)
+        (asserts! (not (get is-claimed bounty-data)) ERR_BOUNTY_ALREADY_CLAIMED)
+        (map-set tier-bounties
+            { bounty-id: bounty-id }
+            {
+                tier-percentages: tier-percentages,
+                max-winners: (len tier-percentages),
+                is-tier-enabled: true,
+                tier-claims-finalized: false
+            }
+        )
+        (ok true)
+    )
+)
+
+(define-public (assign-tier (bounty-id uint) (tier uint) (winner principal))
+    (let
+        (
+            (bounty-data (unwrap! (map-get? bounties { bounty-id: bounty-id }) ERR_BOUNTY_NOT_FOUND))
+            (tier-data (unwrap! (map-get? tier-bounties { bounty-id: bounty-id }) ERR_NO_TIER_ASSIGNMENT))
+            (submission-data (unwrap! (map-get? submissions { bounty-id: bounty-id, submitter: winner }) ERR_SUBMISSION_NOT_FOUND))
+        )
+        (asserts! (is-some (index-of (get verifiers bounty-data) tx-sender)) ERR_NOT_VERIFIER)
+        (asserts! (get is-tier-enabled tier-data) ERR_NO_TIER_ASSIGNMENT)
+        (asserts! (is-none (map-get? tier-assignments { bounty-id: bounty-id, tier: tier })) ERR_TIER_ALREADY_ASSIGNED)
+        (map-set tier-assignments
+            { bounty-id: bounty-id, tier: tier }
+            {
+                winner: winner,
+                assigned-by: tx-sender,
+                verification-count: (get verifications submission-data)
+            }
+        )
+        (ok true)
+    )
+)
+
+(define-public (claim-tier-reward (bounty-id uint) (tier uint))
+    (let
+        (
+            (bounty-data (unwrap! (map-get? bounties { bounty-id: bounty-id }) ERR_BOUNTY_NOT_FOUND))
+            (tier-data (unwrap! (map-get? tier-bounties { bounty-id: bounty-id }) ERR_NO_TIER_ASSIGNMENT))
+            (assignment (unwrap! (map-get? tier-assignments { bounty-id: bounty-id, tier: tier }) ERR_NO_TIER_ASSIGNMENT))
+            (tier-list (get tier-percentages tier-data))
+            (tier-percentage (unwrap! (element-at tier-list tier) ERR_INVALID_TIER_CONFIG))
+            (reward-amount (/ (* (get amount bounty-data) tier-percentage) u100))
+        )
+        (asserts! (is-eq tx-sender (get winner assignment)) ERR_UNAUTHORIZED)
+        (asserts! (get is-tier-enabled tier-data) ERR_NO_TIER_ASSIGNMENT)
+        (try! (as-contract (stx-transfer? reward-amount tx-sender tx-sender)))
+        (ok reward-amount)
     )
 )
